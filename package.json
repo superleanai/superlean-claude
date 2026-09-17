@@ -1,6 +1,6 @@
 {
   "name": "superlean-claude",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "One-command setup and shell launcher for Claude Code through SuperleanAI.",
   "license": "MIT",
   "author": "SuperleanAI",
