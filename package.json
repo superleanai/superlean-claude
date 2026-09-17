@@ -1,0 +1,44 @@
+{
+  "name": "superlean-claude",
+  "version": "0.1.1",
+  "description": "One-command setup and shell launcher for Claude Code through SuperleanAI.",
+  "license": "MIT",
+  "author": "SuperleanAI",
+  "homepage": "https://github.com/superleanai/superlean-claude#readme",
+  "bugs": {
+    "url": "https://github.com/superleanai/superlean-claude/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/superleanai/superlean-claude.git"
+  },
+  "keywords": [
+    "claude-code",
+    "anthropic",
+    "superleanai",
+    "cli"
+  ],
+  "type": "module",
+  "bin": {
+    "superlean-claude": "bin/superlean.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "shell/",
+    "docs/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check bin/superlean.js && node --check lib/install.js && node --check lib/configure-claude.js && node --check lib/service-login.js && node --check lib/check-claude-auth.js && sh -n shell/launcher.sh && sh -n shell/env.sh",
+    "prepublishOnly": "npm test && npm run check"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

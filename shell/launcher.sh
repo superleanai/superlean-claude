@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+superlean_dir=__SUPERLEAN_DIR__
+
+# Check the user's own Claude authentication before loading proxy credentials.
+# Run in a subshell so the launcher's eventual environment is unchanged.
+if ! command -v node >/dev/null 2>&1; then
+  echo 'Superlean: install Node.js 22+ (with npm) and try again.' >&2
+  exit 127
+fi
+if (
+  unset ANTHROPIC_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_OAUTH_TOKEN
+  if command -v claude >/dev/null 2>&1; then
+    superlean_auth=$(claude auth status) || exit "$?"
+  elif command -v npx >/dev/null 2>&1; then
+    superlean_auth=$(npx --yes --package=@anthropic-ai/claude-code@latest -- claude auth status) || exit "$?"
+  else
+    echo 'Superlean: install Node.js 22+ (with npm), or install claude and try again.' >&2
+    exit 127
+  fi
+  printf '%s' "$superlean_auth" | node "$superlean_dir/lib/check-claude-auth.js"
+); then
+  :
+else
+  superlean_status=$?
+  echo 'Superlean: could not confirm your Claude subscription login. Run claude auth login without proxy environment settings, then retry.' >&2
+  exit "$superlean_status"
+fi
+
+. "$superlean_dir/defaults.sh"
+. "$superlean_dir/env.sh"
+
+superlean_login=false
+if [ "${1-}" = login ]; then
+  superlean_login=true
+  shift
+fi
+if [ "$superlean_login" = true ] || [ ! -f "$superlean_dir/claude.env.sh" ]; then
+  node "$superlean_dir/lib/service-login.js" "$superlean_dir"
+fi
+. "$superlean_dir/claude.env.sh"
+
+if command -v claude >/dev/null 2>&1; then
+  exec claude "$@"
+fi
+
+if ! command -v npx >/dev/null 2>&1; then
+  echo "Superlean: install Node.js 22+ (with npm), or install claude and try again." >&2
+  exit 127
+fi
+
+exec npx --yes --package=@anthropic-ai/claude-code@latest -- claude "$@"
