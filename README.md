@@ -18,9 +18,9 @@ settings first. Superlean does not read or copy your Claude credentials.
 In a new terminal, subsequent sessions use:
 
 ```sh
-superlean-claude
-superlean-claude --resume
-superlean-claude login  # reconnect to Superlean after expiry or revocation
+sclaude
+sclaude --resume
+sclaude login  # reconnect to Superlean after expiry or revocation
 ```
 
 npm may ask to download the installer; `npx --yes superlean-claude@latest` skips

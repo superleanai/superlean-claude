@@ -10,7 +10,7 @@ const help = `Usage:
   npx superlean-claude@latest --no-profile     Leave shell profiles unchanged
   npx superlean-claude@latest -- [args]       Pass arguments to Claude Code
 
-After setup, use superlean-claude in a new terminal.
+After setup, use sclaude in a new terminal.
 Personal environment overrides live in ~/.superlean/env.sh.
 Requires macOS, Linux, or WSL and Node.js 22+ with npm.`;
 
@@ -30,7 +30,7 @@ async function main() {
   const result = await install({ home: homedir(), shell: process.env.SHELL, profile });
   console.log(`Superlean installed. Environment: ${result.envPath}`);
   if (result.profiles.length) {
-    console.log('Next time, open a new terminal and run superlean-claude.');
+    console.log('Next time, open a new terminal and run sclaude.');
   } else {
     console.log(`Add the launcher to this shell: export PATH=${shellQuote(result.binDir)}:"$PATH"`);
   }
