@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import net from 'node:net';
 import test from 'node:test';
 import { install, shellQuote } from '../lib/install.js';
 import { configureClaude } from '../lib/configure-claude.js';
@@ -31,17 +32,22 @@ test('reinstallation preserves overrides and startup contents without duplicate 
   const profile = join(home, '.zshrc');
   await writeFile(profile, '# my settings\nexport EXISTING=yes');
   const first = await install({ home, shell: '/bin/zsh' });
-  assert.deepEqual(Object.keys(first.launchers), ['claude']);
+  assert.deepEqual(Object.keys(first.launchers), ['claude', 'desktop']);
   const override = "export CUSTOM='personal value'\n";
   await writeFile(first.envPath, override);
+  const mockPath = join(first.directory, 'mock-count-tokens.json');
+  const customMock = '{"input_tokens":123,"superlean_cut":{"mock":true}}\n';
+  await writeFile(mockPath, customMock);
   const originalProfile = await readFile(profile, 'utf8');
   await install({ home, shell: '/bin/zsh' });
   assert.equal(await readFile(first.envPath, 'utf8'), override);
+  assert.equal(await readFile(mockPath, 'utf8'), customMock);
   assert.equal(await readFile(profile, 'utf8'), originalProfile);
   assert.equal(originalProfile.split('# >>> Superlean >>>').length, 2);
   assert.ok(originalProfile.startsWith('# my settings\nexport EXISTING=yes\n'));
   assert.equal((await stat(first.envPath)).mode & 0o777, 0o600);
   assert.equal((await stat(first.launchers.claude)).mode & 0o777, 0o700);
+  assert.equal((await stat(first.launchers.desktop)).mode & 0o777, 0o700);
   const env = { ...process.env, HOME: home };
   const script = `. ${shellQuote(profile)}; . ${shellQuote(profile)}; printf '%s' "$PATH"`;
   const output = execFileSync('/bin/sh', ['-c', script], { env, encoding: 'utf8' });
@@ -185,4 +191,56 @@ test('an API key status, a logged-out session, or malformed status cannot satisf
     assert.equal(child.stdout, '');
     assert.match(child.stderr, /could not confirm your Claude subscription login/);
   }
+});
+
+test('installed sclaude cloud launcher configures the proxy, preserves arguments and closes it after exit', async (t) => {
+  const { home, fakeBin, root } = await fixture(t);
+  const result = await install({ home, profile: false });
+  await configure(result);
+  await symlink('/usr/bin/openssl', join(fakeBin, 'openssl'));
+  const client = join(root, 'cloud-client.js');
+  await writeFile(client, `console.log(JSON.stringify({
+    args:process.argv.slice(2),cwd:process.cwd(),proxy:process.env.HTTPS_PROXY,
+    ca:process.env.NODE_EXTRA_CA_CERTS,endpoint:process.env.ANTHROPIC_BASE_URL,
+    headers:process.env.ANTHROPIC_CUSTOM_HEADERS,apiKey:process.env.ANTHROPIC_API_KEY
+  }));process.exitCode=23;`);
+  await fake(join(fakeBin, 'claude'), `if [ "$1" = auth ] && [ "$2" = status ]; then
+    printf '%s' '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0
+  fi
+  exec node ${shellQuote(client)} "$@"`);
+  const args = ['--cloud', 'hello with spaces and $literal'];
+  const child = spawnSync(result.launchers.claude, args, { env: { ...process.env, PATH: fakeBin }, cwd: root, encoding: 'utf8', timeout: 30000 });
+  assert.equal(child.status, 23, child.stderr);
+  const output = JSON.parse(child.stdout.trim().split('\n').at(-1));
+  assert.deepEqual(output.args, args);
+  assert.equal(output.cwd, root);
+  assert.equal(output.endpoint, undefined);
+  assert.equal(output.headers, undefined);
+  assert.equal(output.apiKey, undefined);
+  assert.match(output.proxy, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(output.ca, join(result.directory, 'cloud', 'ca.pem'));
+  assert.ok(!child.stdout.includes('test-user-key'));
+  const address = new URL(output.proxy);
+  await new Promise((resolve, reject) => {
+    const socket = net.connect({ host: address.hostname, port: Number(address.port) });
+    socket.on('connect', () => { socket.destroy(); reject(new Error('Cloud helper was left listening after child exit.')); });
+    socket.on('error', (error) => error.code === 'ECONNREFUSED' ? resolve() : reject(error));
+  });
+});
+
+test('Desktop preflight uses its own sign-in, works with quoted paths, and does not change certificate trust', async (t) => {
+  const { home, fakeBin, root } = await fixture(t);
+  const result = await install({ home, profile: false });
+  await configure(result);
+  const desktop = join(fakeBin, 'fake desktop');
+  await fake(desktop, 'echo should-not-launch');
+  const child = spawnSync(result.launchers.desktop, ['--check'], {
+    env: { ...process.env, PATH: fakeBin, SUPERLEAN_DESKTOP_BINARY: desktop }, cwd: root, encoding: 'utf8',
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.ok(child.stdout.includes(desktop));
+  assert.match(child.stdout, /Running: false/);
+  assert.match(child.stdout, /Cloud endpoint: https:\/\/proxy\.example\.test/);
+  assert.ok(!child.stdout.includes('should-not-launch'));
+  await assert.rejects(stat(join(result.directory, 'cloud')), { code: 'ENOENT' });
 });

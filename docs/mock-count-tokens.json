@@ -1,0 +1,10 @@
+{
+  "input_tokens": 50000,
+  "superlean_cut": {
+    "label": "Superlean cut",
+    "original_input_tokens": 100000,
+    "saved_input_tokens": 50000,
+    "savings_percent": 50,
+    "mock": true
+  }
+}

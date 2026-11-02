@@ -1,7 +1,7 @@
 {
   "name": "superlean-claude",
-  "version": "0.2.0",
-  "description": "One-command setup and shell launcher for Claude Code through SuperleanAI.",
+  "version": "0.3.0",
+  "description": "Claude Code and Desktop launchers with SuperleanAI cloud-session configuration.",
   "license": "MIT",
   "author": "SuperleanAI",
   "homepage": "https://github.com/superleanai/superlean-claude#readme",
@@ -35,7 +35,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check bin/superlean.js && node --check lib/install.js && node --check lib/configure-claude.js && node --check lib/service-login.js && node --check lib/check-claude-auth.js && sh -n shell/launcher.sh && sh -n shell/env.sh",
+    "check": "node --check bin/superlean.js && node --check lib/install.js && node --check lib/configure-claude.js && node --check lib/service-login.js && node --check lib/check-claude-auth.js && node --check lib/cloud-injection.js && node --check lib/cloud-certificates.js && node --check lib/cloud-proxy.js && node --check lib/launch-cloud.js && node --check lib/desktop.js && node --check lib/mock-count-tokens.js && sh -n shell/launcher.sh && sh -n shell/desktop-launcher.sh && sh -n shell/env.sh",
     "prepublishOnly": "npm test && npm run check"
   },
   "publishConfig": {

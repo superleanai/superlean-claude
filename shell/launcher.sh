@@ -41,6 +41,13 @@ if [ "$superlean_login" = true ] || [ ! -f "$superlean_dir/claude.env.sh" ]; the
 fi
 . "$superlean_dir/claude.env.sh"
 
+for superlean_arg in "$@"; do
+  case "$superlean_arg" in
+    --) break ;;
+    --cloud|--cloud=*) exec node "$superlean_dir/lib/launch-cloud.js" cli "$@" ;;
+  esac
+done
+
 if command -v claude >/dev/null 2>&1; then
   exec claude "$@"
 fi
