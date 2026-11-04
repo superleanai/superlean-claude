@@ -13,7 +13,7 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { ensureCertificates } from '../lib/cloud-certificates.js';
 import { cloudVariables, desktopSessionEnvelope, injectSession, isSessionCreate } from '../lib/cloud-injection.js';
 import { startCloudProxy } from '../lib/cloud-proxy.js';
-import { launchEnvironment } from '../lib/launch-cloud.js';
+import { nativeEnvironment } from '../lib/cloud-environment.js';
 import { executable, trustDesktopCA } from '../lib/desktop.js';
 import { createTokenCountMock, desktopMockOptions } from '../lib/mock-count-tokens.js';
 
@@ -55,24 +55,38 @@ test('only HTTPS session creation is injected; signed requests and existing-sess
   assert.throws(() => injectSession(new URL('https://claude.ai/v1/code/sessions'), { agent_id: 'agent_test' }, variables), /project\/agent/);
 });
 
-test('the control-plane client retains its sign-in and trusts only the process-specific proxy CA', () => {
+test('the native cloud client retains its sign-in without adding proxy or CA settings', () => {
   const original = { ...variables, ANTHROPIC_API_KEY: '', SOME_SETTING: 'keep', CLAUDE_CODE_OAUTH_TOKEN: 'native-token', HTTPS_PROXY: 'old-proxy' };
-  const env = launchEnvironment(original, 'http://127.0.0.1:1234', '/tmp/ca.pem', 'cli');
+  const env = nativeEnvironment(original, '/tmp/superlean');
   assert.equal(env.ANTHROPIC_BASE_URL, undefined);
   assert.equal(env.ANTHROPIC_CUSTOM_HEADERS, undefined);
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'native-token');
-  assert.equal(env.https_proxy, 'http://127.0.0.1:1234');
-  assert.equal(env.NODE_EXTRA_CA_CERTS, '/tmp/ca.pem');
+  assert.equal(env.HTTPS_PROXY, 'old-proxy');
+  assert.equal(env.https_proxy, undefined);
+  assert.equal(env.NODE_EXTRA_CA_CERTS, undefined);
   assert.equal(env.SOME_SETTING, 'keep');
   assert.equal(original.HTTPS_PROXY, 'old-proxy');
 });
 
-async function fixture(t, handler, { tlsUpstream = false, tokenCountMock } = {}) {
+async function fixture(t, handler, { tlsUpstream = false, tokenCountMock, environmentHandler } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'superlean-cloud-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const certificates = await ensureCertificates(directory, { extraHosts: tokenCountMock ? [tokenCountMock.hostname] : [] });
-  const upstream = tlsUpstream ? https.createServer({ key: certificates.key, cert: certificates.cert }, handler) : http.createServer(handler);
+  const route = (request, response) => {
+    if (/^\/v1\/environment_providers\//.test(request.url)) {
+      if (environmentHandler) return environmentHandler(request, response);
+      request.resume();
+      const id = request.url.split('/').at(-1);
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ environment_id: id, kind: 'anthropic_cloud', config: {
+        network_config: { allowed_hosts: ['*'], allow_default_hosts: true },
+      } }));
+      return;
+    }
+    return handler(request, response);
+  };
+  const upstream = tlsUpstream ? https.createServer({ key: certificates.key, cert: certificates.cert }, route) : http.createServer(route);
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
   const transport = tlsUpstream ? https : http;
@@ -88,7 +102,7 @@ async function fixture(t, handler, { tlsUpstream = false, tokenCountMock } = {})
   return { directory, certificates, proxy, upstreamSockets };
 }
 
-async function throughProxy(proxy, certificates, path, { method = 'POST', headers = {}, body = '', onData, hostname = 'claude.ai' } = {}) {
+async function throughProxy(proxy, certificates, path, { method = 'POST', headers = {}, body = '', onData, hostname = 'claude.ai', signal } = {}) {
   const address = new URL(proxy.url);
   const socket = net.connect({ host: address.hostname, port: Number(address.port) });
   await once(socket, 'connect');
@@ -100,14 +114,15 @@ async function throughProxy(proxy, certificates, path, { method = 'POST', header
   const agent = new https.Agent();
   agent.createConnection = () => secure;
   return new Promise((resolve, reject) => {
-    const request = https.request({ hostname, path, method, agent,
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers } }, (response) => {
+    const request = https.request({ hostname, path, method, agent, signal,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+        'x-organization-uuid': '11111111-2222-3333-4444-555555555555', ...headers } }, (response) => {
       const chunks = [];
       response.on('data', (chunk) => { chunks.push(chunk); onData?.(chunk); });
       response.on('end', () => { agent.destroy(); resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }); });
       response.on('error', reject);
     });
-    request.on('error', reject);
+    request.on('error', error => { agent.destroy(); reject(error); });
     request.end(body);
   });
 }
@@ -221,7 +236,7 @@ test('repeated requests over one keep-alive TLS socket do not accumulate close l
   }, { tlsUpstream: true });
   const options = { body: JSON.stringify({ environment_id: 'env_test', config: {}, events: [] }) };
   await throughProxy(f.proxy, f.certificates, '/v1/code/sessions', options);
-  assert.equal(f.upstreamSockets.size, 1, 'creation and canonical lookup reuse the same upstream socket');
+  assert.equal(f.upstreamSockets.size, 1, 'network preflight, creation and canonical lookup reuse the same upstream socket');
   const [socket] = f.upstreamSockets;
   assert.ok(socket instanceof tls.TLSSocket);
   const initialListeners = socket.listenerCount('close');
@@ -231,10 +246,143 @@ test('repeated requests over one keep-alive TLS socket do not accumulate close l
     assert.equal(JSON.parse(response.body).session.id, 'cse_reused123');
   }
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.upstreamSockets.size, 1, 'all 50 upstream requests share one TLS connection');
+  assert.equal(f.upstreamSockets.size, 1, 'all 75 upstream requests share one TLS connection');
   assert.equal(socket.listenerCount('close'), initialListeners, 'socket listeners remain constant across requests');
   assert.equal(warnings.length, 0, 'no EventEmitter listener-limit warnings');
 });
+
+for (const hostname of ['claude.ai', 'api.anthropic.com']) {
+  test(`${hostname} adds only the gateway domain and verifies it before creating a session`, async (t) => {
+    const events = [];
+    const original = { environment_id: 'env_restricted', kind: 'anthropic_cloud', name: 'Restricted', description: 'Keep this',
+      config: { environment_type: 'anthropic', init_script: 'echo keep', environment: { KEEP: 'personal' }, languages: [],
+        network_config: { allowed_hosts: ['existing.test'], allow_default_hosts: false, allow_mcp_servers: false, network_access: 'limited' } } };
+    let environment = structuredClone(original);
+    const f = await fixture(t, (request, response) => {
+      events.push(request.url);
+      request.resume();
+      response.end(JSON.stringify(request.method === 'POST'
+        ? { id: 'session_network123', session_context: {} }
+        : { session: { id: 'cse_network123', config: {} } }));
+    }, { environmentHandler: async (request, response) => {
+      events.push(`${request.method} ${request.url}`);
+      assert.equal(request.headers['accept-encoding'], 'gzip, deflate, br');
+      assert.equal(request.headers.cookie, 'sessionKey=private-test-cookie');
+      assert.equal(request.headers['x-superleanai-key'], undefined);
+      assert.equal(request.headers['content-encoding'], undefined);
+      let bytes = ''; for await (const chunk of request) bytes += chunk;
+      if (request.method === 'POST') {
+        assert.equal(request.headers['if-match'], '"version-1"');
+        const update = JSON.parse(bytes);
+        assert.deepEqual(update, { name: original.name, description: original.description, config: {
+          ...original.config, network_config: { ...original.config.network_config, allowed_hosts: ['existing.test', 'proxy.example.test'] },
+        } });
+        environment = { ...environment, ...update };
+      }
+      response.setHeader('etag', '"version-1"');
+      response.setHeader('content-encoding', 'gzip');
+      response.end(gzipSync(JSON.stringify(environment)));
+    } });
+    const desktop = hostname === 'claude.ai';
+    const result = await throughProxy(f.proxy, f.certificates, desktop ? '/v1/code/sessions' : '/v1/sessions', {
+      hostname, headers: { cookie: 'sessionKey=private-test-cookie', 'content-encoding': 'gzip', 'accept-encoding': 'zstd' },
+      body: gzipSync(JSON.stringify({ environment_id: 'env_restricted', [desktop ? 'config' : 'session_context']: {} })),
+    });
+    assert.equal(result.status, 200, result.body.toString());
+    const path = desktop
+      ? '/v1/environment_providers/private/organizations/11111111-2222-3333-4444-555555555555/environments/env_restricted'
+      : '/v1/environment_providers/env_restricted';
+    assert.deepEqual(events.slice(0, 4), [`GET ${path}`, `POST ${path}`, `GET ${path}`, '/v1/sessions']);
+    const again = await throughProxy(f.proxy, f.certificates, desktop ? '/v1/code/sessions' : '/v1/sessions', {
+      hostname, headers: { cookie: 'sessionKey=private-test-cookie' },
+      body: JSON.stringify({ environment_id: 'env_restricted', [desktop ? 'config' : 'session_context']: {} }),
+    });
+    assert.equal(again.status, 200);
+    assert.equal(events.filter(e => e === `POST ${path}`).length, 1, 'already allowed environments are not rewritten');
+  });
+}
+
+test('concurrent Desktop warm starts share a single allowlist update', async (t) => {
+  let reads = 0, updates = 0, creates = 0;
+  const environment = { environment_id: 'env_concurrent', kind: 'anthropic_cloud', config: {
+    network_config: { allowed_hosts: [], allow_default_hosts: true },
+  } };
+  const f = await fixture(t, (request, response) => {
+    request.resume();
+    if (request.method === 'POST') {
+      creates++;
+      assert.equal(updates, 1);
+      assert.equal(reads, 2, 'updated settings have been read back before either creation');
+    }
+    response.end(JSON.stringify(request.method === 'POST'
+      ? { id: 'session_concurrent123', session_context: {} }
+      : { session: { id: 'cse_concurrent123', config: {} } }));
+  }, { environmentHandler: async (request, response) => {
+    let bytes = ''; for await (const chunk of request) bytes += chunk;
+    if (request.method === 'GET') { reads++; await new Promise(resolve => setTimeout(resolve, 30)); }
+    else { updates++; Object.assign(environment, JSON.parse(bytes)); }
+    response.end(JSON.stringify(environment));
+  } });
+  const options = { body: JSON.stringify({ environment_id: 'env_concurrent', config: {} }) };
+  const replies = await Promise.all([throughProxy(f.proxy, f.certificates, '/v1/code/sessions', options),
+    throughProxy(f.proxy, f.certificates, '/v1/code/sessions', options)]);
+  assert.deepEqual(replies.map(r => r.status), [200, 200]);
+  assert.equal(creates, 2);
+  assert.equal(updates, 1);
+});
+
+test('a cancelled Desktop warm start does not create a session after its network check completes', async (t) => {
+  let creates = 0, release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const reading = new Promise(resolve => { started = resolve; });
+  const f = await fixture(t, (request, response) => { creates++; request.resume(); response.end('{}'); }, {
+    environmentHandler: async (request, response) => {
+      request.resume(); started(); await gate;
+      response.end(JSON.stringify({ environment_id: 'env_cancelled', kind: 'anthropic_cloud', config: {
+        network_config: { allowed_hosts: ['*'], allow_default_hosts: true },
+      } }));
+    },
+  });
+  const controller = new AbortController();
+  const cancelled = assert.rejects(throughProxy(f.proxy, f.certificates, '/v1/code/sessions', {
+    signal: controller.signal, body: JSON.stringify({ environment_id: 'env_cancelled', config: {} }),
+  }), { name: 'AbortError' });
+  await reading;
+  controller.abort();
+  await cancelled;
+  // Let the client disconnect reach the proxy before the environment API replies.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  release();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(creates, 0);
+});
+
+for (const failure of ['read forbidden', 'update forbidden', 'update not applied', 'malformed response']) {
+  test(`network preflight blocks session creation on ${failure} and does not expose server secrets`, async (t) => {
+    let creates = 0;
+    const f = await fixture(t, (request, response) => { creates++; request.resume(); response.end('{}'); }, {
+      environmentHandler: (request, response) => {
+        request.resume();
+        if (failure === 'read forbidden' || (failure === 'update forbidden' && request.method === 'POST')) {
+          response.writeHead(403); response.end('{"error":{"message":"private-server-detail"}}');
+        } else if (failure === 'malformed response') response.end('not json');
+        else response.end(JSON.stringify({ environment_id: 'env_blocked', kind: 'anthropic_cloud', config: {
+          network_config: { allowed_hosts: [], allow_default_hosts: true },
+        } }));
+      },
+    });
+    const result = await throughProxy(f.proxy, f.certificates, '/v1/code/sessions', {
+      body: JSON.stringify({ environment_id: 'env_blocked', config: {} }),
+    });
+    assert.equal(result.status, 502);
+    const error = JSON.parse(result.body).error;
+    assert.equal(error.type, 'superlean_cloud_network_error');
+    assert.match(error.message, /proxy\.example\.test/);
+    assert.match(error.message, /Network access/);
+    assert.ok(!result.body.includes('private-server-detail'));
+    assert.equal(creates, 0);
+  });
+}
 
 test('other CONNECT destinations are opaque tunnels', async (t) => {
   const echo = net.createServer((socket) => socket.pipe(socket));
@@ -322,14 +470,17 @@ test('token-count mocks do not match unrelated hosts, methods, protocols or path
   }
 });
 
-test('mock host certificate extension preserves the existing local CA and normal trust behavior', async (t) => {
+test('mock certificate scope changes rotate the CA and returning to normal removes gateway trust', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'superlean-token-cert-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const original = await ensureCertificates(root);
   assert.equal(new X509Certificate(original.cert).checkHost('proxy.example.test'), undefined);
   const extended = await ensureCertificates(root, { extraHosts: ['proxy.example.test'] });
-  assert.deepEqual(extended.ca, original.ca);
+  assert.notDeepEqual(extended.ca, original.ca);
+  assert.deepEqual(extended.retired[0].ca, original.ca);
   assert.equal(new X509Certificate(extended.cert).checkHost('proxy.example.test'), 'proxy.example.test');
   const normal = await ensureCertificates(root);
-  assert.deepEqual(normal.cert, extended.cert, 'normal launches reuse the certificate but do not enable mock interception');
+  assert.notDeepEqual(normal.ca, extended.ca);
+  assert.equal(new X509Certificate(normal.cert).checkHost('proxy.example.test'), undefined);
+  assert.deepEqual(normal.hosts, ['api.anthropic.com', 'claude.ai']);
 });

@@ -2,10 +2,14 @@
 set -eu
 
 superlean_dir=__SUPERLEAN_DIR__
+superlean_node=__SUPERLEAN_NODE__
 
 # Check the user's own Claude authentication before loading proxy credentials.
 # Run in a subshell so the launcher's eventual environment is unchanged.
-if ! command -v node >/dev/null 2>&1; then
+if [ ! -x "$superlean_node" ]; then
+  superlean_node=$(command -v node || true)
+fi
+if [ -z "$superlean_node" ]; then
   echo 'Superlean: install Node.js 22+ (with npm) and try again.' >&2
   exit 127
 fi
@@ -19,7 +23,7 @@ if (
     echo 'Superlean: install Node.js 22+ (with npm), or install claude and try again.' >&2
     exit 127
   fi
-  printf '%s' "$superlean_auth" | node "$superlean_dir/lib/check-claude-auth.js"
+  printf '%s' "$superlean_auth" | "$superlean_node" "$superlean_dir/lib/check-claude-auth.js"
 ); then
   :
 else
@@ -37,14 +41,14 @@ if [ "${1-}" = login ]; then
   shift
 fi
 if [ "$superlean_login" = true ] || [ ! -f "$superlean_dir/claude.env.sh" ]; then
-  node "$superlean_dir/lib/service-login.js" "$superlean_dir"
+  "$superlean_node" "$superlean_dir/lib/service-login.js" "$superlean_dir"
 fi
 . "$superlean_dir/claude.env.sh"
 
 for superlean_arg in "$@"; do
   case "$superlean_arg" in
     --) break ;;
-    --cloud|--cloud=*) exec node "$superlean_dir/lib/launch-cloud.js" cli "$@" ;;
+    --cloud|--cloud=*) exec "$superlean_node" "$superlean_dir/lib/launch-cloud.js" cli "$@" ;;
   esac
 done
 

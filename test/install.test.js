@@ -3,10 +3,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import net from 'node:net';
 import test from 'node:test';
+import { ClassicLevel } from 'classic-level';
 import { install, shellQuote } from '../lib/install.js';
 import { configureClaude } from '../lib/configure-claude.js';
+import { saveEnvironment } from '../lib/cloud-environment.js';
 
 async function configure(result) {
   return configureClaude({ directory: result.directory, baseUrl: 'https://proxy.example.test', apiKey: '', userKey: 'test-user-key' });
@@ -25,6 +26,25 @@ async function fixture(t) {
 
 async function fake(path, source) {
   await writeFile(path, `#!/bin/sh\n${source}\n`, { mode: 0o700 });
+}
+
+async function stubCloudAPI(result, home) {
+  // Isolated authenticated API stand-in. These installed-launcher tests never
+  // access the developer's real cookie store, keyring, or network.
+  const identity = { accountId: 'test-account', organizationId: 'test-org', accountHash: 'test-hash' };
+  await writeFile(join(result.directory, 'lib', 'desktop-cloud-auth.js'), `
+    export async function createDesktopCloudClient({env}) {
+      const identity=${JSON.stringify(identity)};
+      const provider={environment_id:'env_test',name:'Superlean',description:'Managed by Superlean Claude (personal cloud inference).',kind:'anthropic_cloud',state:'active',owner_account_uuid:identity.accountId,
+        config:{environment:{ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,ANTHROPIC_CUSTOM_HEADERS:env.ANTHROPIC_CUSTOM_HEADERS},network_config:{allowed_hosts:['proxy.example.test'],allow_default_hosts:true}}};
+      return {identity,request:async(path)=>({status:200,body:path.includes('?')?{environments:[provider],has_more:false}:provider})};
+    }`);
+  await writeFile(join(result.directory, 'lib', 'claude-cloud-auth.js'), `
+    export async function createClaudeCloudClient(){return {identity:${JSON.stringify(identity)}}}
+    export async function withDirectoryLock(path,operation){return operation()}
+  `);
+  const db = new ClassicLevel(join(home, '.config', 'Claude', 'Local Storage', 'leveldb'));
+  await db.open(); await db.close();
 }
 
 test('reinstallation preserves overrides and startup contents without duplicate PATH blocks', async (t) => {
@@ -63,7 +83,7 @@ test('the Claude launcher applies defaults then overrides, preserves cwd/argumen
   await fake(join(fakeBin, 'claude'), 'if [ "$1" = auth ] && [ "$2" = status ]; then printf \'%s\' \'{"loggedIn":true,"authMethod":"claude.ai"}\'; exit 0; fi\nprintf "%s\\n" "$CUSTOM" "$DEFAULT_ONLY" "$PWD" "$#" "$@"; exit 23');
   const args = ['--model', 'a value', "literal ' $() `command`", ''];
   const child = spawnSync(result.launchers.claude, args, {
-    env: { ...process.env, PATH: fakeBin }, cwd: root, encoding: 'utf8',
+    env: { ...process.env, HOME: home, PATH: fakeBin }, cwd: root, encoding: 'utf8',
   });
   assert.equal(child.status, 23, child.stderr);
   assert.deepEqual(child.stdout.trimEnd().split('\n'), ['personal value', 'yes', root, '4', ...args.slice(0, -1)]);
@@ -76,7 +96,7 @@ test('missing Claude uses its official npm package with no argument interpolatio
   await configure(result);
   await fake(join(fakeBin, 'npx'), 'if [ "$5" = auth ] && [ "$6" = status ]; then printf \'%s\' \'{"loggedIn":true,"authMethod":"claude.ai"}\'; exit 0; fi\nprintf "%s\\n" "$@"; exit 7');
   const child = spawnSync(result.launchers.claude, ['--help', 'a b'], {
-    env: { ...process.env, PATH: fakeBin }, encoding: 'utf8',
+    env: { ...process.env, HOME: home, PATH: fakeBin }, encoding: 'utf8',
   });
   assert.equal(child.status, 7);
   assert.deepEqual(child.stdout.trimEnd().split('\n'), ['--yes', '--package=@anthropic-ai/claude-code@latest', '--', 'claude', '--help', 'a b']);
@@ -85,7 +105,7 @@ test('missing Claude uses its official npm package with no argument interpolatio
 test('missing npm gives a useful error and a failing environment file prevents launching', async (t) => {
   const { home, fakeBin } = await fixture(t);
   const result = await install({ home, profile: false });
-  const env = { ...process.env, PATH: fakeBin };
+  const env = { ...process.env, HOME: home, PATH: fakeBin };
   const missing = spawnSync(result.launchers.claude, [], { env, encoding: 'utf8' });
   assert.equal(missing.status, 127);
   assert.match(missing.stderr, /Node.js 22/);
@@ -139,7 +159,7 @@ test('Claude login is checked without proxy credentials before the requested set
     exit 0
   fi
   printf '%s\\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_API_KEY" "$ANTHROPIC_CUSTOM_HEADERS"`);
-  const env = { ...process.env, PATH: fakeBin, ANTHROPIC_BASE_URL: 'inherited', ANTHROPIC_API_KEY: 'inherited', ANTHROPIC_CUSTOM_HEADERS: 'inherited', ANTHROPIC_AUTH_TOKEN: 'inherited', CLAUDE_CODE_OAUTH_TOKEN: 'inherited' };
+  const env = { ...process.env, HOME: home, PATH: fakeBin, ANTHROPIC_BASE_URL: 'inherited', ANTHROPIC_API_KEY: 'inherited', ANTHROPIC_CUSTOM_HEADERS: 'inherited', ANTHROPIC_AUTH_TOKEN: 'inherited', CLAUDE_CODE_OAUTH_TOKEN: 'inherited' };
   const child = spawnSync(result.launchers.claude, [], { env, encoding: 'utf8' });
   assert.equal(child.status, 0, child.stderr);
   assert.equal(await readFile(authLog, 'utf8'), 'unset:unset:unset:unset:unset');
@@ -156,7 +176,7 @@ test('Claude refuses to launch when native login or service credentials are miss
   const result = await install({ home, profile: false });
   await writeFile(result.envPath, 'exit 99\n');
   await fake(join(fakeBin, 'claude'), 'exit 1');
-  const env = { ...process.env, PATH: fakeBin };
+  const env = { ...process.env, HOME: home, PATH: fakeBin };
   const loggedOut = spawnSync(result.launchers.claude, [], { env, encoding: 'utf8' });
   assert.equal(loggedOut.status, 1);
   assert.match(loggedOut.stderr, /could not confirm your Claude subscription login/);
@@ -183,7 +203,7 @@ test('an API key status, a logged-out session, or malformed status cannot satisf
   const { home, fakeBin } = await fixture(t);
   const result = await install({ home, profile: false });
   await configure(result);
-  const env = { ...process.env, PATH: fakeBin };
+  const env = { ...process.env, HOME: home, PATH: fakeBin };
   for (const status of ['{"loggedIn":true,"authMethod":"api_key"}', '{"loggedIn":false,"authMethod":"claude.ai"}', 'not JSON']) {
     await fake(join(fakeBin, 'claude'), `if [ "$1" = auth ] && [ "$2" = status ]; then printf '%s' ${shellQuote(status)}; exit 0; fi\necho should-not-run`);
     const child = spawnSync(result.launchers.claude, [], { env, encoding: 'utf8' });
@@ -193,11 +213,12 @@ test('an API key status, a logged-out session, or malformed status cannot satisf
   }
 });
 
-test('installed sclaude cloud launcher configures the proxy, preserves arguments and closes it after exit', async (t) => {
+test('installed sclaude cloud launcher selects the saved environment without a proxy or CA', async (t) => {
   const { home, fakeBin, root } = await fixture(t);
   const result = await install({ home, profile: false });
   await configure(result);
-  await symlink('/usr/bin/openssl', join(fakeBin, 'openssl'));
+  await stubCloudAPI(result, home);
+  await saveEnvironment(result.directory, { ANTHROPIC_BASE_URL: 'https://proxy.example.test', ANTHROPIC_CUSTOM_HEADERS: 'X-SuperleanAI-Key: test-user-key' }, 'env_test');
   const client = join(root, 'cloud-client.js');
   await writeFile(client, `console.log(JSON.stringify({
     args:process.argv.slice(2),cwd:process.cwd(),proxy:process.env.HTTPS_PROXY,
@@ -209,38 +230,71 @@ test('installed sclaude cloud launcher configures the proxy, preserves arguments
   fi
   exec node ${shellQuote(client)} "$@"`);
   const args = ['--cloud', 'hello with spaces and $literal'];
-  const child = spawnSync(result.launchers.claude, args, { env: { ...process.env, PATH: fakeBin }, cwd: root, encoding: 'utf8', timeout: 30000 });
+  const child = spawnSync(result.launchers.claude, args, { env: { ...process.env, HOME: home, PATH: fakeBin }, cwd: root, encoding: 'utf8', timeout: 30000 });
   assert.equal(child.status, 23, child.stderr);
   const output = JSON.parse(child.stdout.trim().split('\n').at(-1));
-  assert.deepEqual(output.args, args);
+  assert.deepEqual(output.args, ['--settings', '{"remote":{"defaultEnvironmentId":"env_test"}}', ...args]);
   assert.equal(output.cwd, root);
   assert.equal(output.endpoint, undefined);
   assert.equal(output.headers, undefined);
   assert.equal(output.apiKey, undefined);
-  assert.match(output.proxy, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert.equal(output.ca, join(result.directory, 'cloud', 'ca.pem'));
+  assert.equal(output.proxy, undefined);
+  assert.equal(output.ca, undefined);
   assert.ok(!child.stdout.includes('test-user-key'));
-  const address = new URL(output.proxy);
-  await new Promise((resolve, reject) => {
-    const socket = net.connect({ host: address.hostname, port: Number(address.port) });
-    socket.on('connect', () => { socket.destroy(); reject(new Error('Cloud helper was left listening after child exit.')); });
-    socket.on('error', (error) => error.code === 'ECONNREFUSED' ? resolve() : reject(error));
-  });
+  await assert.rejects(stat(join(result.directory, 'cloud')), { code: 'ENOENT' });
 });
 
 test('Desktop preflight uses its own sign-in, works with quoted paths, and does not change certificate trust', async (t) => {
   const { home, fakeBin, root } = await fixture(t);
   const result = await install({ home, profile: false });
   await configure(result);
+  await stubCloudAPI(result, home);
+  await saveEnvironment(result.directory, { ANTHROPIC_BASE_URL: 'https://proxy.example.test', ANTHROPIC_CUSTOM_HEADERS: 'X-SuperleanAI-Key: test-user-key' }, 'env_test');
   const desktop = join(fakeBin, 'fake desktop');
   await fake(desktop, 'echo should-not-launch');
   const child = spawnSync(result.launchers.desktop, ['--check'], {
-    env: { ...process.env, PATH: fakeBin, SUPERLEAN_DESKTOP_BINARY: desktop }, cwd: root, encoding: 'utf8',
+    env: { ...process.env, HOME: home, PATH: fakeBin, SUPERLEAN_DESKTOP_BINARY: desktop, SUPERLEAN_DESKTOP_DATA_DIR: join(home, '.config', 'Claude') }, cwd: root, encoding: 'utf8',
   });
   assert.equal(child.status, 0, child.stderr);
   assert.ok(child.stdout.includes(desktop));
   assert.match(child.stdout, /Running: false/);
+  assert.match(child.stdout, /Cloud verification: active, personally owned, endpoint\/header\/network verified/);
+  assert.match(child.stdout, /Desktop environment selection: set automatically/);
   assert.match(child.stdout, /Cloud endpoint: https:\/\/proxy\.example\.test/);
   assert.ok(!child.stdout.includes('should-not-launch'));
   await assert.rejects(stat(join(result.directory, 'cloud')), { code: 'ENOENT' });
+});
+
+test('CA removal does not require service sign-in or generate certificates', async t => {
+  const { home, fakeBin } = await fixture(t);
+  const result = await install({ home, profile: false });
+  const child = spawnSync(result.launchers.desktop, ['--remove-ca'], { env: { ...process.env, HOME: home, PATH: fakeBin }, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /no local CA remains/);
+  await assert.rejects(stat(join(result.directory, 'cloud')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(result.directory, 'claude.env.sh')), { code: 'ENOENT' });
+});
+
+test('Desktop setup starts the native app with clean inference settings and no proxy switches', async t => {
+  const { home, fakeBin, root } = await fixture(t);
+  const result = await install({ home, profile: false });
+  await configure(result);
+  await stubCloudAPI(result, home);
+  const desktop = join(fakeBin, 'native desktop');
+  const script = join(root, 'desktop.js');
+  await writeFile(script, `console.log(JSON.stringify({args:process.argv.slice(2), endpoint:process.env.ANTHROPIC_BASE_URL, key:process.env.ANTHROPIC_CUSTOM_HEADERS, proxy:process.env.HTTPS_PROXY, ca:process.env.NODE_EXTRA_CA_CERTS})); process.exitCode=23;`);
+  await fake(desktop, `exec node ${shellQuote(script)} "$@"`);
+  const child = spawnSync(result.launchers.desktop, ['--setup'], { env: { ...process.env, HOME: home, PATH: fakeBin, SUPERLEAN_DESKTOP_BINARY: desktop, SUPERLEAN_DESKTOP_DATA_DIR: join(home, '.config', 'Claude') }, encoding: 'utf8' });
+  assert.equal(child.status, 23, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout.trim().split('\n').at(-1)), { args: [] });
+  assert.match(child.stdout, /verified cloud environment Superlean/);
+  assert.match(child.stdout, /selected Superlean for new Desktop cloud sessions/);
+  assert.ok(!child.stdout.includes('test-user-key'));
+  await assert.rejects(stat(join(result.directory, 'cloud.env')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(result.directory, 'cloud')), { code: 'ENOENT' });
+  await saveEnvironment(result.directory, { ANTHROPIC_BASE_URL: 'https://proxy.example.test', ANTHROPIC_CUSTOM_HEADERS: 'X-SuperleanAI-Key: test-user-key' }, 'env_archived');
+  const registered = spawnSync(result.launchers.desktop, [], { env: { ...process.env, HOME: home, PATH: fakeBin, SUPERLEAN_DESKTOP_BINARY: desktop, SUPERLEAN_DESKTOP_DATA_DIR: join(home, '.config', 'Claude') }, encoding: 'utf8' });
+  assert.equal(registered.status, 23, registered.stderr);
+  assert.match(registered.stdout, /verified cloud environment Superlean \(env_test\)/);
+  assert.ok(!registered.stdout.includes('env_archived'));
 });
