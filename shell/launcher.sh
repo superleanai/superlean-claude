@@ -52,6 +52,20 @@ for superlean_arg in "$@"; do
   esac
 done
 
+# Router mode (lib/router-mode.js) for claude -p runs that allow it. A failure
+# here leaves the arguments unchanged, so the run is a plain one.
+superlean_print=false
+for superlean_arg in "$@"; do
+  case "$superlean_arg" in
+    --) break ;;
+    -p|--print) superlean_print=true ;;
+  esac
+done
+if [ "$superlean_print" = true ] && [ -f "$superlean_dir/router-mcp.json" ]; then
+  superlean_router=$("$superlean_node" "$superlean_dir/lib/router-mode.js" "$superlean_dir" "$@") || superlean_router=
+  eval "$superlean_router"
+fi
+
 if command -v claude >/dev/null 2>&1; then
   exec claude "$@"
 fi
