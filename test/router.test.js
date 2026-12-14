@@ -147,11 +147,20 @@ test('SUPERLEAN_ROUTER=0 in env.sh turns router mode off, exported or not', asyn
   }
 });
 
-test('on a plan whose default is not Opus, router mode needs Opus named', async (t) => {
-  const { run } = await fixture(t, { plan: 'pro' });
-  assert.equal(run(['-p', 'fix the bug please']).base, 'https://proxy.example.test/anthropic');
-  assert.equal(run(['-p', '--model', 'opus', 'fix the bug please']).base, 'https://proxy.example.test/anthropic-router');
-  assert.equal(run(['-p', 'fix the bug please'], { env: { ANTHROPIC_MODEL: 'claude-opus-5-5' } }).base, 'https://proxy.example.test/anthropic-router');
+for (const plan of ['pro', 'enterprise', 'free', '']) {
+  test(`on plan "${plan}", router mode needs an Opus model named`, async (t) => {
+    const { run } = await fixture(t, { plan });
+    assert.equal(run(['-p', 'fix the bug please']).base, 'https://proxy.example.test/anthropic');
+    assert.equal(run(['-p', '--model', 'opus', 'fix the bug please']).base, 'https://proxy.example.test/anthropic-router');
+    assert.equal(run(['-p', 'fix the bug please'], { env: { ANTHROPIC_MODEL: 'claude-opus-5-5' } }).base, 'https://proxy.example.test/anthropic-router');
+  });
+}
+
+test('on Max and Team plans the default model is routed', async (t) => {
+  for (const plan of ['max', 'team']) {
+    const { run } = await fixture(t, { plan });
+    assert.equal(run(['-p', 'fix the bug please']).base, 'https://proxy.example.test/anthropic-router', plan);
+  }
 });
 
 test('a launch inside a routed run gets back the settings the router replaced', async (t) => {
@@ -172,7 +181,7 @@ test('local MCP servers of a worktree main checkout keep the run plain', async (
   await mkdir(tree);
   await writeFile(join(tree, '.git'), `gitdir: ${join(main, '.git', 'worktrees', 'tree')}\n`);
   await writeFile(join(home, '.claude.json'), JSON.stringify({ projects: { [main]: { mcpServers: { db: { command: 'db' } } } } }));
-  const launch = (cwd) => routerLaunch({ args: ['-p', 'fix it now'], env: { ANTHROPIC_BASE_URL: 'https://x.test/anthropic' }, directory: '/d', cwd, home });
+  const launch = (cwd) => routerLaunch({ args: ['-p', 'fix it now'], env: { ANTHROPIC_BASE_URL: 'https://x.test/anthropic', SUPERLEAN_PLAN: 'max' }, directory: '/d', cwd, home });
   assert.equal(launch(tree), null);
   await writeFile(join(home, '.claude.json'), JSON.stringify({ projects: { [main]: { mcpServers: {} } } }));
   assert.notEqual(launch(tree), null);
@@ -184,7 +193,7 @@ test('router mode works through a symlinked install directory', async (t) => {
   const link = join(root, 'linked');
   await symlink(result.directory, link);
   const routed = spawnSync(process.execPath, [join(link, 'lib', 'router-mode.js'), link, '-p', 'fix the bug please'], {
-    env: { PATH: process.env.PATH, HOME: join(root, 'nohome'), ANTHROPIC_BASE_URL: 'https://x.test/anthropic' }, encoding: 'utf8', cwd: root,
+    env: { PATH: process.env.PATH, HOME: join(root, 'nohome'), ANTHROPIC_BASE_URL: 'https://x.test/anthropic', SUPERLEAN_PLAN: 'team' }, encoding: 'utf8', cwd: root,
   });
   assert.match(routed.stdout, /anthropic-router/);
   const bridge = spawnSync(process.execPath, [join(link, 'lib', 'router-errors.js')], { input: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', encoding: 'utf8' });
@@ -192,7 +201,7 @@ test('router mode works through a symlinked install directory', async (t) => {
 });
 
 test('router mode needs the standard /anthropic address', () => {
-  const env = (base) => ({ ANTHROPIC_BASE_URL: base });
+  const env = (base) => ({ ANTHROPIC_BASE_URL: base, SUPERLEAN_PLAN: 'max' });
   const launch = (base) => routerLaunch({ args: ['-p', 'fix it now'], env: env(base), directory: '/d', cwd: '/nonexistent', home: '/nonexistent' });
   assert.equal(launch('https://api.superleanai.com/anthropic').env.ANTHROPIC_BASE_URL, 'https://api.superleanai.com/anthropic-router');
   assert.equal(launch('https://api.superleanai.com/anthropic/').env.ANTHROPIC_BASE_URL, 'https://api.superleanai.com/anthropic-router');

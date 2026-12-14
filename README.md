@@ -106,7 +106,7 @@ router mode, when any of these is true:
   `--continue`, `--agents`, `--json-schema` or `--input-format`;
 - the model is not Opus: `--model`, `--fallback-model`, `ANTHROPIC_MODEL`, or
   `model` in a settings file or `--settings` (`opusplan` counts as not Opus);
-  on a Pro or free plan, also when no Opus model is named;
+  on plans other than Max and Team, also when no Opus model is named;
 - settings point Claude Code at another address or provider;
 - you have MCP servers configured for the project (`~/.claude.json`,
   `.mcp.json`, or a managed `managed-mcp.json`);
