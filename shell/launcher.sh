@@ -13,7 +13,19 @@ if [ -z "$superlean_node" ]; then
   echo 'Superlean: install Node.js 22+ (with npm) and try again.' >&2
   exit 127
 fi
-if (
+# Settings a routed sclaude -p exported to its own Claude Code (and so to any
+# command started inside it) are not this launch's: put back what it replaced.
+if [ "${SUPERLEAN_ROUTED-}" = 1 ]; then
+  if [ "${SUPERLEAN_ETS_BEFORE-unset}" = unset ]; then
+    unset ENABLE_TOOL_SEARCH
+  else
+    export ENABLE_TOOL_SEARCH="$SUPERLEAN_ETS_BEFORE"
+  fi
+  unset SUPERLEAN_ROUTED SUPERLEAN_ETS_BEFORE
+fi
+
+# The plan (subscriptionType) is kept for router mode; nothing else is.
+if superlean_plan=$(
   unset ANTHROPIC_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_OAUTH_TOKEN
   if command -v claude >/dev/null 2>&1; then
     superlean_auth=$(claude auth status) || exit "$?"
@@ -23,7 +35,7 @@ if (
     echo 'Superlean: install Node.js 22+ (with npm), or install claude and try again.' >&2
     exit 127
   fi
-  printf '%s' "$superlean_auth" | "$superlean_node" "$superlean_dir/lib/check-claude-auth.js"
+  printf '%s' "$superlean_auth" | "$superlean_node" "$superlean_dir/lib/check-claude-auth.js" --plan
 ); then
   :
 else
@@ -61,8 +73,9 @@ for superlean_arg in "$@"; do
     -p|--print) superlean_print=true ;;
   esac
 done
-if [ "$superlean_print" = true ] && [ -f "$superlean_dir/router-mcp.json" ]; then
-  superlean_router=$("$superlean_node" "$superlean_dir/lib/router-mode.js" "$superlean_dir" "$@") || superlean_router=
+if [ "$superlean_print" = true ] && [ -f "$superlean_dir/lib/router-errors.js" ]; then
+  superlean_router=$(SUPERLEAN_ROUTER="${SUPERLEAN_ROUTER-}" SUPERLEAN_PLAN="$superlean_plan" \
+    "$superlean_node" "$superlean_dir/lib/router-mode.js" "$superlean_dir" "$@" 2>/dev/null) || superlean_router=
   eval "$superlean_router"
 fi
 

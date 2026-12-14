@@ -6,15 +6,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { install } from '../lib/install.js';
 import { configureClaude } from '../lib/configure-claude.js';
-import { routerLaunch, shellCode } from '../lib/router-mode.js';
+import { mcpConfig, routerLaunch, shellCode } from '../lib/router-mode.js';
 import { answer } from '../lib/router-errors.js';
 
-const routerArgs = (directory) => ['--tools=Read,Grep,Bash,Edit,Write', `--mcp-config=${join(directory, 'router-mcp.json')}`,
+const routerArgs = (directory) => ['--tools=Read,Grep,Bash,Edit,Write', `--mcp-config=${mcpConfig({ node: process.execPath, directory })}`,
   '--strict-mcp-config', '--allowedTools=mcp__debloat__router_error'];
-const loggedIn = 'if [ "$1" = auth ] && [ "$2" = status ]; then printf \'%s\' \'{"loggedIn":true,"authMethod":"claude.ai"}\'; exit 0; fi\n';
+const loggedIn = (plan = 'max') => `if [ "$1" = auth ] && [ "$2" = status ]; then printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"${plan}","email":"x@example.test"}'; exit 0; fi\n`;
 const report = 'printf "%s\\n" "BASE=$ANTHROPIC_BASE_URL" "ETS=${ENABLE_TOOL_SEARCH-unset}" "$#" "$@"; exit 23';
 
-async function fixture(t) {
+async function fixture(t, { plan } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'superlean-router-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home with 'quotes' and $dollars");
@@ -24,12 +24,13 @@ async function fixture(t) {
   await mkdir(fakeBin);
   await mkdir(project);
   await symlink(process.execPath, join(fakeBin, 'node'));
-  await writeFile(join(fakeBin, 'claude'), `#!/bin/sh\n${loggedIn}${report}\n`, { mode: 0o700 });
+  await writeFile(join(fakeBin, 'claude'), `#!/bin/sh\n${loggedIn(plan)}${report}\n`, { mode: 0o700 });
   const result = await install({ home, profile: false });
   await configureClaude({ directory: result.directory, baseUrl: 'https://proxy.example.test/anthropic', userKey: 'test-user-key' });
   const run = (args, { env = {}, input } = {}) => {
     const child = spawnSync(result.launchers.claude, args, {
-      env: { ...process.env, HOME: home, PATH: fakeBin, SUPERLEAN_ROUTER: '', ANTHROPIC_MODEL: '', CLAUDE_CONFIG_DIR: '', ...env },
+      env: { ...process.env, HOME: home, PATH: fakeBin, SUPERLEAN_ROUTER: '', ANTHROPIC_MODEL: '', CLAUDE_CONFIG_DIR: '',
+        ENABLE_TOOL_SEARCH: undefined, SUPERLEAN_ROUTED: undefined, SUPERLEAN_ETS_BEFORE: undefined, ...env },
       cwd: project, encoding: 'utf8', input,
     });
     assert.equal(child.status, 23, child.stderr);
@@ -90,6 +91,27 @@ test('everything else runs exactly as without router mode', async (t) => {
   plain(['mcp', 'list', '-p']);
   plain(['-p', 'review']);                       // one bare word may be a command
   plain(['--append-system-prompt', '-p', 'fix the bug please']); // -p is a value here
+  plain(['--add-dir', '-p', 'fix the bug please']);              // --add-dir takes -p as a directory
+  plain(['-p', '--json-schema', '{}', 'fix the bug please']);   // adds a tool the router cannot map
+  plain(['-p', '--model', 'opusplan', 'fix the bug please']);   // runs Sonnet outside plan mode
+  plain(['-p', '--fallback-model', 'sonnet', 'fix the bug please']);
+  plain(['-p', '--settings', '{"model":"sonnet"}', 'fix the bug please']);
+  plain(['-p', '--settings', '{"env":{"ANTHROPIC_BASE_URL":"https://example.test"}}', 'fix the bug please']);
+  plain(['-p', '--settings', '{not json', 'fix the bug please']);
+  plain(['-p', 'fix the bug please'], { env: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-sonnet-5-5' } });
+
+  // Settings files that name another model or provider.
+  await mkdir(join(project, '.claude'));
+  await writeFile(join(project, '.claude', 'settings.json'), JSON.stringify({ model: 'sonnet' }));
+  plain(['-p', 'fix the bug please']);
+  await writeFile(join(project, '.claude', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_USE_VERTEX: '1' } }));
+  plain(['-p', 'fix the bug please']);
+  await rm(join(project, '.claude'), { recursive: true });
+  await mkdir(join(home, '.claude'));
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'claude-sonnet-5-5' }));
+  plain(['-p', 'fix the bug please']);
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'opus' }));
+  assert.equal(run(['-p', 'fix the bug please']).base, 'https://proxy.example.test/anthropic-router');
 
   // MCP servers the user configured would be unreachable through the router.
   await writeFile(join(home, '.claude.json'), JSON.stringify({ mcpServers: { github: { command: 'gh-mcp' } } }));
@@ -107,14 +129,66 @@ test('everything else runs exactly as without router mode', async (t) => {
 
 test('a failing router check or a missing error server leaves the run plain', async (t) => {
   const { result, run } = await fixture(t);
-  await writeFile(join(result.directory, 'lib', 'router-mode.js'), 'process.stdout.write("set -- broken"); process.exit(3);\n');
+  await writeFile(join(result.directory, 'lib', 'router-mode.js'), 'console.error("boom"); process.stdout.write("set -- broken"); process.exit(3);\n');
   let r = run(['-p', 'fix the bug please']);
   assert.equal(r.base, 'https://proxy.example.test/anthropic');
   assert.deepEqual(r.args, ['-p', 'fix the bug please']);
   await install({ home: join(result.directory, '..'), profile: false });
-  await rm(join(result.directory, 'router-mcp.json'));
+  await rm(join(result.directory, 'lib', 'router-errors.js'));
   r = run(['-p', 'fix the bug please']);
   assert.deepEqual(r.args, ['-p', 'fix the bug please']);
+});
+
+test('SUPERLEAN_ROUTER=0 in env.sh turns router mode off, exported or not', async (t) => {
+  const { result, run } = await fixture(t);
+  for (const line of ['SUPERLEAN_ROUTER=0\n', 'export SUPERLEAN_ROUTER=off\n']) {
+    await writeFile(result.envPath, line);
+    assert.equal(run(['-p', 'fix the bug please']).base, 'https://proxy.example.test/anthropic', line);
+  }
+});
+
+test('on a plan whose default is not Opus, router mode needs Opus named', async (t) => {
+  const { run } = await fixture(t, { plan: 'pro' });
+  assert.equal(run(['-p', 'fix the bug please']).base, 'https://proxy.example.test/anthropic');
+  assert.equal(run(['-p', '--model', 'opus', 'fix the bug please']).base, 'https://proxy.example.test/anthropic-router');
+  assert.equal(run(['-p', 'fix the bug please'], { env: { ANTHROPIC_MODEL: 'claude-opus-5-5' } }).base, 'https://proxy.example.test/anthropic-router');
+});
+
+test('a launch inside a routed run gets back the settings the router replaced', async (t) => {
+  const { run } = await fixture(t);
+  let r = run([], { env: { SUPERLEAN_ROUTED: '1', SUPERLEAN_ETS_BEFORE: 'unset', ENABLE_TOOL_SEARCH: 'false' } });
+  assert.equal(r.ets, 'unset');
+  r = run([], { env: { SUPERLEAN_ROUTED: '1', SUPERLEAN_ETS_BEFORE: 'true', ENABLE_TOOL_SEARCH: 'false' } });
+  assert.equal(r.ets, 'true');
+  r = run(['-p', 'fix the bug please'], { env: { ENABLE_TOOL_SEARCH: 'auto' } });
+  assert.equal(r.ets, 'false');
+});
+
+test('local MCP servers of a worktree main checkout keep the run plain', async (t) => {
+  const { home, root, run } = await fixture(t);
+  const main = join(root, 'main');
+  const tree = join(root, 'tree');
+  await mkdir(join(main, '.git', 'worktrees', 'tree'), { recursive: true });
+  await mkdir(tree);
+  await writeFile(join(tree, '.git'), `gitdir: ${join(main, '.git', 'worktrees', 'tree')}\n`);
+  await writeFile(join(home, '.claude.json'), JSON.stringify({ projects: { [main]: { mcpServers: { db: { command: 'db' } } } } }));
+  const launch = (cwd) => routerLaunch({ args: ['-p', 'fix it now'], env: { ANTHROPIC_BASE_URL: 'https://x.test/anthropic' }, directory: '/d', cwd, home });
+  assert.equal(launch(tree), null);
+  await writeFile(join(home, '.claude.json'), JSON.stringify({ projects: { [main]: { mcpServers: {} } } }));
+  assert.notEqual(launch(tree), null);
+  assert.ok(run);
+});
+
+test('router mode works through a symlinked install directory', async (t) => {
+  const { result, root } = await fixture(t);
+  const link = join(root, 'linked');
+  await symlink(result.directory, link);
+  const routed = spawnSync(process.execPath, [join(link, 'lib', 'router-mode.js'), link, '-p', 'fix the bug please'], {
+    env: { PATH: process.env.PATH, HOME: join(root, 'nohome'), ANTHROPIC_BASE_URL: 'https://x.test/anthropic' }, encoding: 'utf8', cwd: root,
+  });
+  assert.match(routed.stdout, /anthropic-router/);
+  const bridge = spawnSync(process.execPath, [join(link, 'lib', 'router-errors.js')], { input: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', encoding: 'utf8' });
+  assert.equal(bridge.stdout, '{"id":1,"jsonrpc":"2.0","result":{}}\n');
 });
 
 test('router mode needs the standard /anthropic address', () => {
@@ -129,11 +203,10 @@ test('router mode needs the standard /anthropic address', () => {
   assert.equal(shellCode(null), '');
 });
 
-test('the installed error server configuration starts the error server', async (t) => {
-  const { result } = await fixture(t);
-  const path = join(result.directory, 'router-mcp.json');
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
-  const { mcpServers } = JSON.parse(await readFile(path, 'utf8'));
+test('the error server configuration a routed run gets starts the error server', async (t) => {
+  const { result, run } = await fixture(t);
+  const config = run(['-p', 'fix the bug please']).args.find((a) => a.startsWith('--mcp-config=')).slice('--mcp-config='.length);
+  const { mcpServers } = JSON.parse(config);
   assert.deepEqual(Object.keys(mcpServers), ['debloat']);
   const { command, args, type } = mcpServers.debloat;
   assert.equal(type, 'stdio');

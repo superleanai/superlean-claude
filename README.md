@@ -79,33 +79,37 @@ npx superlean-claude@latest -- --help
 
 Headless runs (`sclaude -p`) go through SuperleanAI's router, which shows the
 model one routing tool in place of Claude Code's tool list and maps each call
-back to Read, Grep, Bash, Edit or Write. On SuperleanAI's benchmark it cut cost
-per task further with the same solve rate. The launcher then starts Claude Code
-with:
+back to Read, Grep, Bash, Edit or Write. On SuperleanAI's benchmark (Opus 5.5)
+it cut cost per task further with the same solve rate. The launcher then
+starts Claude Code with:
 
 ```sh
 ANTHROPIC_BASE_URL=https://api.superleanai.com/anthropic-router
 ENABLE_TOOL_SEARCH=false
 claude --tools=Read,Grep,Bash,Edit,Write \
-  --mcp-config=~/.superlean/router-mcp.json --strict-mcp-config \
+  --mcp-config='{"mcpServers":{"debloat":...}}' --strict-mcp-config \
   --allowedTools=mcp__debloat__router_error -p ...
 ```
 
-`router-mcp.json` starts `~/.superlean/lib/router-errors.js`, a local MCP
-server whose one tool reports a routing error back to the model. It reads no
-files and runs no commands.
+The MCP server it registers is `~/.superlean/lib/router-errors.js`, run by the
+launcher's Node.js. Its one tool reports a routing error back to the model; it
+reads no files and runs no commands.
 
-In router mode there are no subagents, skills, web tools or MCP servers. A run
-stays plain, exactly as without router mode, when any of these is true:
+In router mode there are no subagents, skills, web tools, plugins' tools or MCP
+servers (claude.ai connectors included). A run stays plain, exactly as without
+router mode, when any of these is true:
 
 - it is interactive (no `-p`/`--print`);
 - `SUPERLEAN_ROUTER=0` is set (in the environment or `~/.superlean/env.sh`);
 - it passes an option router mode does not know, such as `--tools`,
   `--allowedTools`, `--disallowedTools`, `--mcp-config`, `--resume`,
-  `--continue`, `--agents` or `--input-format`;
-- `--model` or `ANTHROPIC_MODEL` names a model other than Opus;
-- you have MCP servers configured for the project (`~/.claude.json` or
-  `.mcp.json`);
+  `--continue`, `--agents`, `--json-schema` or `--input-format`;
+- the model is not Opus: `--model`, `--fallback-model`, `ANTHROPIC_MODEL`, or
+  `model` in a settings file or `--settings` (`opusplan` counts as not Opus);
+  on a Pro or free plan, also when no Opus model is named;
+- settings point Claude Code at another address or provider;
+- you have MCP servers configured for the project (`~/.claude.json`,
+  `.mcp.json`, or a managed `managed-mcp.json`);
 - `ANTHROPIC_BASE_URL` is not the standard `/anthropic` address.
 
 ## Cloud sessions and Desktop
