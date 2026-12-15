@@ -7,7 +7,8 @@ import test from 'node:test';
 import { install } from '../lib/install.js';
 import { configureClaude } from '../lib/configure-claude.js';
 import { mcpConfig, routerLaunch, shellCode } from '../lib/router-mode.js';
-import { answer } from '../lib/router-errors.js';
+import { PassThrough } from 'node:stream';
+import { answer, serve } from '../lib/router-errors.js';
 
 const routerArgs = (directory) => ['--tools=Read,Grep,Bash,Edit,Write', `--mcp-config=${mcpConfig({ node: process.execPath, directory })}`,
   '--strict-mcp-config', '--allowedTools=mcp__debloat__router_error'];
@@ -235,6 +236,26 @@ test('the error server answers as the Go router-errors binary does', async () =>
   const child = spawnSync(process.execPath, [new URL('../lib/router-errors.js', import.meta.url).pathname], { input, encoding: 'utf8' });
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(child.stdout.trimEnd().split('\n').map((line) => JSON.parse(line)), fixture.replies);
+});
+
+test('the error server splits lines on newlines only, and keeps characters split across chunks', async () => {
+  const message = 'line\u2028and\u2029paragraph \u00fc';
+  const request = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'router_error', arguments: { message } } });
+  assert.ok(request.includes('\u2028'), 'JSON.stringify leaves U+2028 unescaped');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let written = '';
+  output.on('data', (chunk) => { written += chunk; });
+  serve(input, output);
+  const bytes = Buffer.from(request + '\r\n' + '{"jsonrpc":"2.0","id":8,"method":"ping"}', 'utf8');
+  const cut = bytes.indexOf(Buffer.from('\u00fc', 'utf8')) + 1;
+  input.write(bytes.subarray(0, cut));
+  input.end(bytes.subarray(cut));
+  await new Promise((resolve) => input.on('end', resolve));
+  const replies = written.trimEnd().split('\n').map((line) => JSON.parse(line));
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].result.content[0].text, `Tool routing failed: ${message}. tool_router remains available; clarify or retry the action.`);
+  assert.deepEqual(replies[1], { id: 8, jsonrpc: '2.0', result: {} });
 });
 
 test('the error server stops with an error on a line that is not JSON, as the Go binary does', () => {
