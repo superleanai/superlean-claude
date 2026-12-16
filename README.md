@@ -79,14 +79,15 @@ npx superlean-claude@latest -- --help
 
 Headless runs (`sclaude -p`) go through SuperleanAI's router, which shows the
 model one routing tool in place of Claude Code's tool list and maps each call
-back to Read, Grep, Bash, Edit or Write. On SuperleanAI's benchmark (Opus 5.5)
-it cut cost per task further with the same solve rate. The launcher then
-starts Claude Code with:
+back to Read, Bash, Edit or Write. On SuperleanAI's benchmark (Opus 5.5) it cut
+cost per task further with the same solve rate. The address stays
+SuperleanAI's `/anthropic`: the proxy sends a request to the router only when
+it carries router mode's error tool and comes from Opus. The launcher starts
+Claude Code with:
 
 ```sh
-ANTHROPIC_BASE_URL=https://api.superleanai.com/anthropic-router
 ENABLE_TOOL_SEARCH=false
-claude --tools=Read,Grep,Bash,Edit,Write \
+claude --tools=Read,Bash,Edit,Write \
   --mcp-config='{"mcpServers":{"debloat":...}}' --strict-mcp-config \
   --allowedTools=mcp__debloat__router_error -p ...
 ```
