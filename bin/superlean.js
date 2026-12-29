@@ -8,6 +8,8 @@ const help = `Usage:
   npx superlean-claude@latest install          Set up without launching
   npx superlean-claude@latest login            Sign in to Superlean again
   npx superlean-claude@latest desktop          Set up and launch Claude Desktop
+  npx superlean-claude@latest local on         Send requests from this computer
+                                               straight to Anthropic
   npx superlean-claude@latest --no-profile     Leave shell profiles unchanged
   npx superlean-claude@latest -- [args]       Pass arguments to Claude Code
 
@@ -38,7 +40,7 @@ async function main() {
     console.log(`Add the launcher to this shell: export PATH=${shellQuote(result.binDir)}:"$PATH"`);
   }
   if (!launch) return;
-  console.log(target === 'claude' ? 'Checking your Claude Code login before applying Superlean proxy settings.' : 'Starting Claude Desktop with Superlean cloud-session configuration.');
+  if (args[0] !== 'local') console.log(target === 'claude' ? 'Checking your Claude Code login before applying Superlean proxy settings.' : 'Starting Claude Desktop with Superlean cloud-session configuration.');
   const child = spawn(result.launchers[target], args, { stdio: 'inherit' });
   // Both processes share the terminal process group; the child receives Ctrl-C too.
   const onInterrupt = () => {};
