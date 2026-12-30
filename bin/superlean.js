@@ -7,6 +7,7 @@ const help = `Usage:
   npx superlean-claude@latest                  Set up and launch Claude Code
   npx superlean-claude@latest install          Set up without launching
   npx superlean-claude@latest login            Sign in to Superlean again
+  npx superlean-claude@latest api-key on       Use your Anthropic API key
   npx superlean-claude@latest desktop          Set up and launch Claude Desktop
   npx superlean-claude@latest --no-profile     Leave shell profiles unchanged
   npx superlean-claude@latest -- [args]       Pass arguments to Claude Code

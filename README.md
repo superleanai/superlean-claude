@@ -13,14 +13,15 @@ dashboard sign-in, and asks you to approve **Connect Claude Code** with the code
 shown in your terminal. The launcher obtains your Superlean key automatically,
 saves the environment settings, and starts Claude Code in your current project.
 If Claude is signed out, run `claude auth login` without proxy environment
-settings first. Cloud provisioning reuses the saved Claude sign-in locally as
-described below.
+settings first, or [use an Anthropic API key](#use-your-anthropic-api-key). Cloud
+provisioning reuses the saved Claude sign-in locally as described below.
 
 In a new terminal, subsequent sessions use:
 
 ```sh
 sclaude
 sclaude --resume
+sclaude api-key on           # use your Anthropic API key instead of a Claude plan
 sclaude --cloud "Your task"  # create a cloud session with Superlean routing
 sclaude-desktop             # open Desktop using a saved cloud environment
 sclaude login  # reconnect to Superlean after expiry or revocation
@@ -36,7 +37,8 @@ used when available; otherwise npm downloads the official package into its cache
 Arguments and the current project directory are preserved.
 
 Every CLI launch checks `claude auth status` without environment credentials
-and requires a logged-in `claude.ai` session. Cloud provisioning also authenticates
+and requires a logged-in `claude.ai` session. After `sclaude api-key on` it
+requires an API key instead. Cloud provisioning also authenticates
 the environment API calls described below. See the
 [Claude CLI reference](https://code.claude.com/docs/en/cli-reference).
 
@@ -50,7 +52,8 @@ export ANTHROPIC_CUSTOM_HEADERS='X-SuperleanAI-Key: <your Superlean key>'
 ```
 
 The `/anthropic` route is required by the gateway's Claude subscription profile.
-The empty API key lets Claude use its own saved subscription session. The custom
+The empty API key lets Claude use its own saved subscription session. After
+`sclaude api-key on` the launcher puts your own key back. The custom
 header identifies your Superlean account and is removed before forwarding.
 See [Claude environment variables](https://code.claude.com/docs/en/env-vars).
 
@@ -179,6 +182,39 @@ This compatibility integration uses Claude's environment APIs and Desktop
 preference format. Upstream protocol changes may require a package update.
 Native macOS keychain enforcement must be tested on a Mac; automated macOS tests
 use simulated keychain results and real encryption fixtures.
+
+## Use your Anthropic API key
+
+`sclaude` uses your Claude plan. To use an Anthropic API key instead, turn it on:
+
+```sh
+npx superlean-claude@latest api-key on   # once
+sclaude                                  # as always
+sclaude api-key                          # what sclaude uses now
+sclaude api-key off                      # your Claude plan again
+```
+
+Anthropic bills you for what you use with the key. Until you turn it on, Superlean
+refuses a key that Claude Code finds, for example in the settings of a project,
+and sends nothing. When the key is turned on and Claude Code has none, `sclaude`
+says so and does not start.
+
+- The key comes from where Claude Code finds it: `ANTHROPIC_API_KEY` in your
+  shell or in `~/.superlean/env.sh`, your Claude Code settings, an
+  `apiKeyHelper`, or a sign-in with `claude auth login --console`.
+- Claude Code asks once whether to use an `ANTHROPIC_API_KEY`. Choose Yes.
+  Without a Yes, sessions at the keyboard and in the background stay with your
+  Claude plan if you are signed in to one. You can change the answer in `/config`,
+  under **Use custom API key**. With `-p` Claude Code uses the key without asking.
+- For background sessions a change counts after `claude daemon stop --any`, which
+  ends the open ones. Continue them with `sclaude --resume`.
+- `sclaude` saves your choice, never the key. Superlean's server passes the key
+  on to Anthropic and does not store it.
+- Commands that Claude runs can read `ANTHROPIC_API_KEY`. If one prints it, the
+  key becomes part of the conversation. With
+  `export CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` Claude Code hides it from them, and
+  the keys of cloud providers too.
+- Cloud sessions and Claude Desktop always use your Claude plan.
 
 ## Test a local checkout
 
