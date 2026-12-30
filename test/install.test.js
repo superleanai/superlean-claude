@@ -74,6 +74,21 @@ test('reinstallation preserves overrides and startup contents without duplicate 
   assert.equal(output.split(':').filter((entry) => entry === first.binDir).length, 1);
 });
 
+// On a Mac, sudo keeps the home folder.
+test('installation refuses to leave files of root in the home folder of somebody else', { skip: process.getuid() === 0 }, async (t) => {
+  const { home } = await fixture(t);
+  t.mock.method(process, 'getuid', () => 0);
+  const before = process.env.SUDO_UID;
+  t.after(() => { if (before === undefined) delete process.env.SUDO_UID; else process.env.SUDO_UID = before; });
+  process.env.SUDO_UID = '1000';
+  await assert.rejects(install({ home, profile: false }), /belongs to another user\. Run this command without sudo/);
+  await assert.rejects(stat(join(home, '.superlean')), { code: 'ENOENT' });
+
+  delete process.env.SUDO_UID; // root itself, for example in a container
+  await install({ home, profile: false });
+  await assert.rejects(install({ home, profile: false }), /belongs to another user/);
+});
+
 test('the Claude launcher applies defaults then overrides, preserves cwd/arguments, and returns the Claude exit code', async (t) => {
   const { home, fakeBin, root } = await fixture(t);
   const result = await install({ home, profile: false });
@@ -242,6 +257,14 @@ test('installed sclaude cloud launcher selects the saved environment without a p
   assert.equal(output.ca, undefined);
   assert.ok(!child.stdout.includes('test-user-key'));
   await assert.rejects(stat(join(result.directory, 'cloud')), { code: 'ENOENT' });
+
+  // Local mode does not reach cloud sessions, and says so.
+  assert.doesNotMatch(child.stdout, /local mode/);
+  await mkdir(join(result.directory, 'local'));
+  await writeFile(join(result.directory, 'local', 'on'), '');
+  const local = spawnSync(result.launchers.claude, args, { env: { ...process.env, HOME: home, PATH: fakeBin }, cwd: root, encoding: 'utf8', timeout: 30000 });
+  assert.match(local.stdout, /cloud sessions go through our server, also in local mode/);
+  assert.deepEqual(JSON.parse(local.stdout.trim().split('\n').at(-1)), output);
 });
 
 test('Desktop preflight uses its own sign-in, works with quoted paths, and does not change certificate trust', async (t) => {

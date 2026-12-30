@@ -28,6 +28,7 @@ fi
 if [ "$superlean_login" = true ] || [ ! -f "$superlean_dir/claude.env.sh" ]; then
   "$superlean_node" "$superlean_dir/lib/service-login.js" "$superlean_dir"
 fi
+superlean_local_mode=known # claude.env.sh asks for it; Desktop goes through our server
 . "$superlean_dir/claude.env.sh"
 
 # Desktop uses its own saved sign-in, rather than the CLI's credential store.

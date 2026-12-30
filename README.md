@@ -24,6 +24,7 @@ sclaude --resume
 sclaude --cloud "Your task"  # create a cloud session with Superlean routing
 sclaude-desktop             # open Desktop using a saved cloud environment
 sclaude login  # reconnect to Superlean after expiry or revocation
+sclaude local on            # run Superlean on this computer, see Local mode
 ```
 
 npm may ask to download the installer; `npx --yes superlean-claude@latest` skips
@@ -74,6 +75,50 @@ Pass Claude Code flags such as `--help` through the npm entry point with `--`:
 ```sh
 npx superlean-claude@latest -- --help
 ```
+
+## Local mode
+
+In local mode Superlean runs on your own computer. A small program shortens each
+request of Claude Code and sends it straight to Anthropic. No request goes
+through Superlean's server, and no conversation is saved.
+
+```sh
+npx superlean-claude@latest local on   # once
+sclaude                                # as always
+sclaude local                          # what it does now and what it saved
+sclaude local stop                     # end the program now, after closing Claude Code
+sclaude local off                      # through Superlean's server again
+```
+
+The first command downloads the program for your system, about 5 MB, from npm
+into `~/.superlean/local`. `sclaude` starts it when needed, and it ends by itself
+ten minutes after the last Claude Code. The numbers behind the savings stay in
+the same folder.
+
+- Your Superlean key is checked on your computer. `sclaude` tells you when it has
+  expired.
+- Once a day, while you use it, the program asks Superlean's server whether your
+  account is in its free trial or paid. It sends your Superlean key and nothing
+  else. After a free trial without a payment your requests still go through, but
+  are no longer shortened, and `sclaude local` says so.
+- If the program does not start, Claude Code does not start either. Your requests
+  never go through the server instead.
+- `sclaude` looks for a new version once a day. `DISABLE_AUTOUPDATER=1` turns
+  that off.
+- Cloud sessions run on Anthropic's computers and still go through Superlean's
+  server.
+- Open background sessions with `sclaude` too, for example
+  `sclaude attach <id>`. If one says "Settings file not found", run
+  `sclaude respawn <id>` first.
+- Background sessions keep the way they started with. When you turn local mode on
+  or off, end them with `claude daemon stop --any` and continue them with
+  `sclaude --resume`.
+- `HTTPS_PROXY`, `NO_PROXY` and `NODE_EXTRA_CA_CERTS` work as they do in Claude
+  Code, from your shell or from your Claude Code settings.
+- If a systemd service of the whole system is the first to run `sclaude`, set
+  `KillMode=process` in it. Otherwise the program ends together with the service.
+- To remove the program and its numbers, run `sclaude local off` and
+  `sclaude local stop`, then delete `~/.superlean/local`.
 
 ## Cloud sessions and Desktop
 
