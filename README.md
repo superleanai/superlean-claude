@@ -79,8 +79,8 @@ npx superlean-claude@latest -- --help
 ## Local mode
 
 In local mode Superlean runs on your own computer. A small program shortens each
-request of Claude Code and sends it straight to Anthropic. Nothing goes through
-Superlean's server, and no conversation is saved.
+request of Claude Code and sends it straight to Anthropic. No request goes
+through Superlean's server, and no conversation is saved.
 
 ```sh
 npx superlean-claude@latest local on   # once
@@ -97,6 +97,10 @@ the same folder.
 
 - Your Superlean key is checked on your computer. `sclaude` tells you when it has
   expired.
+- Once a day, while you use it, the program asks Superlean's server whether your
+  account is in its free trial or paid. It sends your Superlean key and nothing
+  else. After a free trial without a payment your requests still go through, but
+  are no longer shortened, and `sclaude local` says so.
 - If the program does not start, Claude Code does not start either. Your requests
   never go through the server instead.
 - `sclaude` looks for a new version once a day. `DISABLE_AUTOUPDATER=1` turns

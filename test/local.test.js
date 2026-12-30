@@ -64,6 +64,7 @@ test('one command turns local mode on, and sclaude then uses the program on this
   const on = c.sclaude(['local', 'on']);
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.stdout, /Local mode is on[^]*already running/);
+  assert.match(on.stdout, /Once a day[^]*only your Superlean key/);
   assert.doesNotMatch(c.sclaude(['local', 'on']).stdout, /already running/);
   assert.equal((await stat(join(c.directory, 'local'))).mode & 0o777, 0o700);
 
